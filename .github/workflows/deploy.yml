@@ -1,0 +1,69 @@
+# Deploy Spinning Chester Designs test site to Bunny CDN (#4YOY)
+# Push to `test` -> Bunny Storage `spinningchester-test`, purge pull zone
+#                   `spinningchester-test`, check https://spinningchester-test.b-cdn.net/
+# Test URL: https://spinningchester-test.vzxy.net/
+# Required repo secrets: BUNNY_STORAGE_ZONE_PASSWORD, BUNNY_API_KEY
+# Required repo variables: BUNNY_PULLZONE_ID_TEST, BUNNY_STORAGE_HOST
+
+name: Deploy to Bunny CDN
+
+on:
+  push:
+    branches: [test]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Upload site/ to Bunny Storage
+        env:
+          STORAGE_HOST: ${{ vars.BUNNY_STORAGE_HOST || 'storage.bunnycdn.com' }}
+          STORAGE_ZONE: spinningchester-test
+          STORAGE_PASSWORD: ${{ secrets.BUNNY_STORAGE_ZONE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          cd site
+          find . -type f -print0 | while IFS= read -r -d '' file; do
+            rel="${file#./}"
+            enc=$(python3 -c "import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1]))" "$rel")
+            echo "PUT $rel"
+            curl -fsS -X PUT \
+              -H "AccessKey: $STORAGE_PASSWORD" \
+              --data-binary @"$file" \
+              "https://$STORAGE_HOST/$STORAGE_ZONE/$enc"
+          done
+          echo "Upload complete: $(find . -type f | wc -l) files to $STORAGE_ZONE"
+
+      - name: Purge Bunny Pull Zone
+        env:
+          BUNNY_API_KEY: ${{ secrets.BUNNY_API_KEY }}
+          PULLZONE_ID: ${{ vars.BUNNY_PULLZONE_ID_TEST }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PULLZONE_ID" ]; then
+            echo "BUNNY_PULLZONE_ID not set for this branch; skipping purge."
+            exit 0
+          fi
+          curl -fsS -X POST \
+            -H "AccessKey: $BUNNY_API_KEY" \
+            "https://api.bunny.net/pullzone/$PULLZONE_ID/purgeCache"
+          echo "Purged pull zone $PULLZONE_ID"
+
+      - name: Check Bunny hostname over HTTPS
+        run: |
+          set -euo pipefail
+          echo "Checking https://spinningchester-test.b-cdn.net/ ..."
+          for i in 1 2 3 4 5 6; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 20 "https://spinningchester-test.b-cdn.net/" || true)
+            echo "attempt $i: HTTP $code"
+            if [ "$code" = "200" ]; then
+              echo "OK: https://spinningchester-test.b-cdn.net/ returns 200"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "ERROR: https://spinningchester-test.b-cdn.net/ did not return 200 after 6 attempts"
+          exit 1
